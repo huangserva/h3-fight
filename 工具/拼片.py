@@ -58,7 +58,9 @@ def 排(段, 帧数表, X):
         L = (帧数表[i] - (1 if 去头 else 0)) * F
         滤.append(f"[{i}:v]" + ("trim=start_frame=1,setpts=PTS-STARTPTS," if 去头 else "") + f"setsar=1,fps=24[v{i}]")
         滤.append(f"[{i}:a]" + ("atrim=start=0.041667,asetpts=PTS-STARTPTS," if 去头 else "")
-                 + "aresample=48000,aformat=channel_layouts=stereo" + (",afade=t=in:d=0.04" if i and 法 != '叠' else "") + f"[a{i}]")
+                 + "aresample=48000,aformat=channel_layouts=stereo"
+                 + f",atrim=end={L:.6f},asetpts=PTS-STARTPTS"   # 音频比画面长时（AAC 补帧）截到画面长度，否则拼接会多出一帧画面
+                 + (",afade=t=in:d=0.04" if i and 法 != '叠' else "") + f"[a{i}]")
         if acc is None:
             acc = (f"v{i}", f"a{i}"); 起 = 0.0; 长 = L
         elif 法 == '叠':
