@@ -139,6 +139,26 @@ Option names: `--名字` = name, `--输出` = output dir, `--参考图` = refere
 
 `k4f` in the library is the entry example for the 5-shot layout. Copying `库/来源/k4f.txt` and swapping the characters and weapons is the fastest way in. It was re-cut from `k4d`, the clip in the demo GIF above, which uses the older 6-shot layout timed for a 15-second clip. Reading the two side by side shows how many moves fit in each shot of a 10-second clip. `k3f` is the segment that comes before `k4f`, also in the 5-shot layout; the two cut together into 20 seconds. Use that pair as the example for a two-segment fight: how the moves are split between segments, and how the first segment ends on the framing the second one opens with.
 
+### Making a full episode (many segments cut into one)
+
+A complete example lives in [样例/龙珠两集](样例/龙珠两集/说明.md): two *Dragon Ball Z* fan-made fight episodes (50 s in 5 segments; 80 s in 8 segments, later extended to 150 s in 15). It ships:
+
+- the original prompts and reference images;
+- per-segment render scripts that attach the right reference images and pin each segment's first frame;
+- splice sheets, Japanese lines with Chinese subtitles, and 720p previews of the finished episodes.
+
+You can re-render a whole episode from it, or use it as the template for a new one:
+
+```bash
+cd 样例/龙珠两集/第一集_悟空vs沙鲁
+./出一段.sh 1            # one segment at a time; check the contact sheet before rendering the next
+...
+./出一段.sh 5
+python3 ../../../工具/拼片.py 拼片表.txt episode.mp4 --烧字幕 episode_subtitled.mp4   # splice + whole-episode subtitles
+```
+
+These prompts, like the older 6-shot sources in the library, are timed for 15 seconds. When re-rendering them verbatim, pass `--旧时间表` (old timing) to `出片.py` / `检查.py`; the example scripts already do. Without it the checker blocks the submission. The end-to-end process (beat sheet → reference images → render and review segment by segment → splice → subtitles → upscale) is in [多段长片.md](多段长片.md).
+
 ## Fixed parts and parameters
 
 Most of the good footage in the library was rendered with these parts, and the prompt-writing rules were validated on them.
@@ -169,16 +189,19 @@ When you change how you write prompts, don't change parts at the same time, or y
 SKILL.md            How to write the prompts (for AI assistants; people can follow it too)
 运动.md              How to write big-motion sports such as skiing
 快剪.md              Fast cuts at 0.4 s per shot after a reference: make a long version first, then cut it with 混剪.py
-多段长片.md          Multi-segment fights: avoid repetition, keep continuity
+多段长片.md          Multi-segment fights: avoid repetition, keep continuity, a full episode end to end
+喜剧.md              Comedy / parody fights: jokes inside the action, punchline dialogue, post-production
 广告后期.md          Turning a finished clip into an ad: upscale, music, voice-over, brand end card, loudness
 库对照.md            Human-readable overview of the library (generated)
 库/                  Source prompts, shot blocks, phrases, move table, pitfall table; 模板/ holds the workflows you build
 工具/                Prompts: 检查 (check) 查重复 (repetition) 建库 (build library) 生成对照页 (overview page)
                      Rendering: 出片 (render) 连接 (ComfyUI connection) 自检 (self-check)
+                     Splicing: 拼片 (cut segments into an episode, build the subtitle sheet)
                      Subtitles: 加字幕 (add) 查字幕 (find burned-in) 去字幕 (remove)
                      Ad post-production: 放大_flashvsr (upscale) 配乐能量 (music beats) 广告合成 (ad assembly)
                      Fast cut: 量速度 (measure pace) 拆0.25秒 (contact sheets) 混剪 (cut + sound bed)
-样例/                Finished demo clips: 一人破阵 (fast-cut comparison), 滑雪广告系列 (3 original ski goggle ad clips + beat cut sheet)
+样例/                Finished demo clips: 一人破阵 (fast-cut comparison), 滑雪广告系列 (3 original ski goggle ad clips + beat cut sheet),
+                     龙珠两集 (a full episode: prompts, reference images, render scripts, splice sheets, subtitles, previews)
 测试/                Regression tests (no GPU and no ComfyUI needed)
 docs/                Building the workflow, reference images, upscaling (optional), demo GIFs
 config.example.json  Render connection settings (example)
@@ -203,7 +226,8 @@ They check three things. Every A-grade source passes the checker and every B-gra
   - The hybrid main model by [smhfacct](https://huggingface.co/smhfacct/Minimax-H3-fl2va-ref2va-hybrid-models).
   - The latent upscaler by [LBH-123-AI](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler).
   - The authors of the three node packs above.
-- **Please don't** use this to generate characters that infringe someone else's copyright, or to impersonate real people. The anime examples in the library have had all character names, technique names and identifying appearance details removed.
+- **Please don't** use this to make commercial content with characters that infringe someone else's copyright, or to impersonate real people. The anime sources in `库/` (日漫A/B/C) have had character names, technique names and identifying appearance details removed.
+- `样例/龙珠两集/` is a non-commercial fan-made technical test. It keeps the original prompts and AI-generated fan art reference images only to show how a full episode is made. *Dragon Ball* and its characters belong to Akira Toriyama, Shueisha and Toei Animation; this repository is not affiliated with them. That folder is not re-licensed under CC BY-NC 4.0; do not use it commercially.
 
 ### Commercial use
 
