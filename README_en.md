@@ -22,7 +22,7 @@ A method for writing H3 fight prompts, in three layers:
 |---|---|---|
 | **Core: writing prompts** | Shot-block library (493 blocks), phrase parts, move table, pitfall table, the six-section prompt format, `检查.py` (checker), `查重复.py` (repetition check). Big-motion sports and ad series are covered in [运动.md](运动.md) and [样例/滑雪广告系列](样例/滑雪广告系列/说明.md) | Python 3.9+ only. **No GPU needed** |
 | Optional: rendering | `建模板.py` (generates the workflow; see [工作流怎么搭](docs/工作流怎么搭.md)) plus `出片.py`, which runs check → submit → wait → download → contact sheet → subtitle check | A ComfyUI that runs MiniMax H3 |
-| Optional: ad post-production | Described in [广告后期.md](广告后期.md): `放大_flashvsr.py` (upscale to 2560×1440), `配乐能量.py` (find the heavy beats in a music track to cut it to the picture), `广告合成.py` (voice-over, brand end card, mix, loudness) | ffmpeg and Pillow. Upscaling also needs FlashVSR_Plus and a GPU. Read [Commercial use](#commercial-use) first |
+| Optional: ad post-production | Described in [广告后期.md](广告后期.md) (upscale, Suno music, voice-over, brand end card, loudness); Apple-style hardware product ads, Colab G4 rendering, Group-B denoise and Lyria 4 music are in [产品广告.md](产品广告.md) and [样例/大疆无人机广告系列](样例/大疆无人机广告系列/说明.md) | ffmpeg and Pillow. Upscaling also needs FlashVSR_Plus and a GPU. Read [Commercial use](#commercial-use) first |
 | Not included | Reference images (character sheets) | Any image tool. Only the method is written down: [reference images](docs/参考图怎么出.md). For upscaling without FlashVSR, see [upscaling (optional)](docs/放大（可选）.md) |
 
 Why it helps: rewriting fights from the story every time makes H3 produce run-on choreography, static cameras, blades passing through bodies and fighters swapping sides. Every block in this library has produced footage that someone reviewed by eye. Known pitfalls are encoded as checks, so a bad prompt is stopped before it is submitted.
@@ -74,6 +74,7 @@ To render, copy `config.example.json` to `config.json` and fill in your ComfyUI 
 | Setup | Status |
 |---|---|
 | RTX 4090 **48GB modded** + 123GB RAM | **Tested.** One 1664×928, 243-frame segment (about 10 s) takes about 6–8 minutes from submit to download |
+| Google Colab **G4 (RTX PRO 6000 96GB)** | **Tested.** Store models on Google Drive for 2–3 min restore; a 5 s 720p clip takes ~3.5 min. Disconnect and delete the runtime when done; see [产品广告.md](产品广告.md#4-在-google-colab-上跑-h3没有本地大显存显卡也能出片) |
 | 48GB+ workstation cards (RTX 6000 Ada, L40S, A100, H100, …) | Enough VRAM in principle. **Untested** |
 | 24GB (regular 4090, 3090) | **Unverified.** The models alone exceed 24GB (int8 main model 21GB + int8 text encoder 27GB + video VAE 5GB). It would need model offloading, the nvfp4 text encoder (15.7GB) and so on. It will be much slower, and we have not tried it |
 | Smaller GPUs / no GPU | Local rendering not recommended. Use only the prompt-writing part, or rent a cloud GPU |
@@ -159,6 +160,15 @@ python3 ../../../工具/拼片.py 拼片表.txt episode.mp4 --烧字幕 episode_
 
 These prompts, like the older 6-shot sources in the library, are timed for 15 seconds. When re-rendering them verbatim, pass `--旧时间表` (old timing) to `出片.py` / `检查.py`; the example scripts already do. Without it the checker blocks the submission. The end-to-end process (beat sheet → reference images → render and review segment by segment → splice → subtitles → upscale) is in [多段长片.md](多段长片.md).
 
+### Apple-style product ads (Colab H3, denoise recipe, Lyria 4 music)
+
+For 30-second fast-paced hardware concept commercials, see [产品广告.md](产品广告.md) and the three low-bitrate fan-made demo clips in [样例/大疆无人机广告系列](样例/大疆无人机广告系列/说明.md) (unofficial fan-made concept films, marked `概念片 / Fan-made` in the top-right corner):
+
+- **Reference breakdown & prompting**: map the reference film's cuts, dark/white studio switches, title-card safe areas, and ending lock-up; anchor every hardware shot to 1–2 official product photos; keep studio macro shots free of fight LoRAs and write aerial/FPV shots with `运动.md`; review every cut side-by-side against the reference and re-shoot only weak shots.
+- **Running H3 on Google Colab**: tested on Colab G4 (RTX PRO 6000 96GB) with models saved to Google Drive (2–3 min restore, ~3.5 min per 5 s 720p clip). Always disconnect and delete the runtime after fetching your renders.
+- **Denoise recipe (Group B) & 1:1 shot gating**: re-render high-motion shots with `2549 int8 + turbo_v4 0.7 + SelfLift TST 0.2 + H3SigmaRefiner + bunny_Motion_Repair_V1 0.25` and static studio shots with `studio_clean` (no `Motion_Repair`); compare old vs. new 1:1 per shot and keep the old shot whenever the new one is worse.
+- **Continuous Google Lyria 4 music**: call Gemini API `lyria-4`, apply only a subtle tempo nudge (≤ 2.5%), cut one continuous 30 s window starting on a bar downbeat, and adapt video cuts to the music instead of chopping the track or leaving mid-track gaps; verify with ffmpeg `silencedetect`.
+
 ## Fixed parts and parameters
 
 Most of the good footage in the library was rendered with these parts, and the prompt-writing rules were validated on them.
@@ -192,6 +202,7 @@ SKILL.md            How to write the prompts (for AI assistants; people can foll
 多段长片.md          Multi-segment fights: avoid repetition, keep continuity, a full episode end to end
 喜剧.md              Comedy / parody fights: jokes inside the action, punchline dialogue, post-production
 广告后期.md          Turning a finished clip into an ad: upscale, music, voice-over, brand end card, loudness
+产品广告.md          Apple-style hardware product ads: reference breakdown, Colab G4 H3, Group-B denoise, Lyria 4 music
 库对照.md            Human-readable overview of the library (generated)
 库/                  Source prompts, shot blocks, phrases, move table, pitfall table; 模板/ holds the workflows you build
 工具/                Prompts: 检查 (check) 查重复 (repetition) 建库 (build library) 生成对照页 (overview page)
@@ -201,7 +212,8 @@ SKILL.md            How to write the prompts (for AI assistants; people can foll
                      Ad post-production: 放大_flashvsr (upscale) 配乐能量 (music beats) 广告合成 (ad assembly)
                      Fast cut: 量速度 (measure pace) 拆0.25秒 (contact sheets) 混剪 (cut + sound bed)
 样例/                Finished demo clips: 一人破阵 (fast-cut comparison), 滑雪广告系列 (3 original ski goggle ad clips + beat cut sheet),
-                     龙珠两集 (a full episode: prompts, reference images, render scripts, splice sheets, subtitles, previews)
+                     龙珠两集 (a full episode: prompts, reference images, render scripts, splice sheets, subtitles, previews),
+                     大疆无人机广告系列 (3 unofficial fan-made drone concept ad previews)
 测试/                Regression tests (no GPU and no ComfyUI needed)
 docs/                Building the workflow, reference images, upscaling (optional), demo GIFs
 config.example.json  Render connection settings (example)
@@ -228,6 +240,7 @@ They check three things. Every A-grade source passes the checker and every B-gra
   - The authors of the three node packs above.
 - **Please don't** use this to make commercial content with characters that infringe someone else's copyright, or to impersonate real people. The anime sources in `库/` (日漫A/B/C) have had character names, technique names and identifying appearance details removed.
 - `样例/龙珠两集/` is a non-commercial fan-made technical test. It keeps the original prompts and AI-generated fan art reference images only to show how a full episode is made. *Dragon Ball* and its characters belong to Akira Toriyama, Shueisha and Toei Animation; this repository is not affiliated with them. That folder is not re-licensed under CC BY-NC 4.0; do not use it commercially.
+- `样例/大疆无人机广告系列/` contains unofficial non-commercial fan-made concept films (marked `概念片 / Fan-made` throughout) for technical demonstration only. DJI and its product names/trademarks belong to SZ DJI Technology Co., Ltd.; this repository is not affiliated with DJI. Do not use them commercially.
 
 ### Commercial use
 
