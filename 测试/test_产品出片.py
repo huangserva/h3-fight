@@ -65,14 +65,32 @@ class 工作流结构(unittest.TestCase):
         self.assertTrue(any('未提供候选列表' in w for w in warns), warns)
 
     def test_配方版本不符被拦下(self):
-        名 = P.挑文件(None)[0]
-        名['加速'] = 'minimax_h3_turbo_v3.safetensors'
-        g = P.建产品工作流('p', ['a.jpg'], 配方='studio_clean', 模型名=名)
-        errs, _ = P.核验工作流详情(g, 节点信息=None, 校验配方=True)
-        self.assertTrue(any('turbo_v4' in e for e in errs), errs)
-        # 显式关闭配方校验时放行
-        errs_off, _ = P.核验工作流详情(g, 节点信息=None, 校验配方=False)
-        self.assertEqual(errs_off, [])
+        # 目录名干扰、非 int8 精度、V3 动作修复均应按文件名严格判别
+        cases_reject = [
+            ('加速', 'studio_clean', 'minimax_h3_turbo_v3.safetensors', 'turbo_v4'),
+            ('加速', 'studio_clean', 'v4/minimax_h3_turbo_v3.safetensors', 'turbo_v4'),
+            ('主模型', 'studio_clean', 'minimax_h3_hybrid_fl2va_ref2va_b25-49-fp16.safetensors', 'int8'),
+            ('动作修复', 'group_b', 'bunny_Motion_Repair_V3.safetensors', 'Motion_Repair'),
+        ]
+        for key, recipe, val, expect in cases_reject:
+            with self.subTest(case=val):
+                名 = P.挑文件(None)[0]
+                名[key] = val
+                g = P.建产品工作流('p', ['a.jpg'], 配方=recipe, 模型名=名)
+                errs, _ = P.核验工作流详情(g, 节点信息=None, 校验配方=True)
+                self.assertTrue(any(expect in e for e in errs), errs)
+                # 显式关闭配方校验时放行
+                errs_off, _ = P.核验工作流详情(g, 节点信息=None, 校验配方=False)
+                self.assertEqual(errs_off, [])
+
+        # 标准别名与带干扰目录的 V1 均应放行
+        for mr_val in ('Motion_Repair.safetensors', 'v2/bunny_Motion_Repair_V1.safetensors'):
+            with self.subTest(allow=mr_val):
+                名 = P.挑文件(None)[0]
+                名['动作修复'] = mr_val
+                g = P.建产品工作流('p', ['a.jpg'], 配方='group_b', 模型名=名)
+                errs, _ = P.核验工作流详情(g, 节点信息=None, 校验配方=True)
+                self.assertEqual(errs, [], errs)
 
 
 class 模拟ComfyUI联调(unittest.TestCase):
@@ -149,8 +167,8 @@ class 模拟ComfyUI联调(unittest.TestCase):
                 elif u.path.startswith('/history/'):
                     pid = u.path.rsplit('/', 1)[-1]
                     state['polls'] += 1
-                    if state['mode'] == 'slow_body_then_ok' and state['polls'] == 1:
-                        self.send_response(200)
+                    if state['mode'] in ('slow_body_then_ok', 'slow_530_then_ok') and state['polls'] == 1:
+                        self.send_response(530 if state['mode'] == 'slow_530_then_ok' else 200)
                         self.send_header('Content-Type', 'application/json')
                         self.send_header('Content-Length', '2')
                         self.end_headers()
@@ -159,11 +177,21 @@ class 模拟ComfyUI联调(unittest.TestCase):
                             self.wfile.write(b'{}')
                         except OSError:
                             pass
+                    elif state['mode'] in ('slow_200_always', 'slow_530_always'):
+                        self.send_response(530 if state['mode'] == 'slow_530_always' else 200)
+                        self.send_header('Content-Type', 'application/json')
+                        self.send_header('Content-Length', '2')
+                        self.end_headers()
+                        time.sleep(0.15)
+                        try:
+                            self.wfile.write(b'{}')
+                        except OSError:
+                            pass
                     elif state['mode'] == 'flaky_then_ok' and state['polls'] == 1:
                         self.send_response(530)
                         self.end_headers()
                         self.wfile.write(b'tunnel hiccup')
-                    elif state['mode'] in ('success', 'flaky_then_ok', 'slow_body_then_ok') and state['polls'] >= 2:
+                    elif state['mode'] in ('success', 'flaky_then_ok', 'slow_body_then_ok', 'slow_530_then_ok') and state['polls'] >= 2:
                         self._send_json({
                             pid: {
                                 'status': {'status_str': 'success', 'completed': True},
@@ -327,10 +355,27 @@ class 模拟ComfyUI联调(unittest.TestCase):
         self.assertEqual(out['filename'], 'shot01_00001_.mp4')
 
     def test_响应体读取超时重试后恢复(self):
-        self.state['mode'] = 'slow_body_then_ok'
-        self.state['polls'] = 0
-        out = P.轮询完成(self.url, 'pid_test_1', 轮询秒=0, 最多等分钟=1, 睡=lambda _: None, 请求超时秒=0.05)
-        self.assertEqual(out['filename'], 'shot01_00001_.mp4')
+        for mode in ('slow_body_then_ok', 'slow_530_then_ok'):
+            with self.subTest(mode=mode):
+                self.state['mode'] = mode
+                self.state['polls'] = 0
+                out = P.轮询完成(self.url, 'pid_test_1', 轮询秒=0, 最多等分钟=1, 睡=lambda _: None, 请求超时秒=0.05)
+                self.assertEqual(out['filename'], 'shot01_00001_.mp4')
+
+    def test_200与530持续慢正文均受重试上限和总时限约束(self):
+        for mode in ('slow_200_always', 'slow_530_always'):
+            with self.subTest(limit_mode=mode):
+                self.state['mode'] = mode
+                self.state['polls'] = 0
+                with self.assertRaises(ConnectionError):
+                    P.轮询完成(self.url, 'pid_test_1', 轮询秒=0, 最多等分钟=1, 睡=lambda _: None, 最多连续异常=3, 请求超时秒=0.05)
+                self.assertEqual(self.state['polls'], 3)
+            with self.subTest(timeout_mode=mode):
+                self.state['mode'] = mode
+                self.state['polls'] = 0
+                with self.assertRaises(TimeoutError):
+                    P.轮询完成(self.url, 'pid_test_1', 轮询秒=0, 最多等分钟=0.0015, 睡=lambda _: None, 最多连续异常=10, 请求超时秒=0.05)
+                self.assertLess(self.state['polls'], 10)
 
     def test_缺模型或非标配方在上传前即中止(self):
         with tempfile.TemporaryDirectory() as d:

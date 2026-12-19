@@ -120,11 +120,12 @@ def 建产品工作流(提示词, 参考图列表, 配方='studio_clean', 帧数
     return dict(sorted(j.items(), key=lambda kv: int(kv[0])))
 
 
-配方关键词 = {
-    'unet_name': ('25-49', '2549'),
-    'turbo_lora': ('turbo_v4', 'v4'),
-    'motion_repair': ('motion_repair',),
-}
+def _基名(路径):
+    return str(路径 or '').replace('\\', '/').rsplit('/', 1)[-1].lower()
+
+
+def _匹配独立标记(文本, 模式):
+    return bool(re.search(rf'(?:^|[^a-z0-9])(?:{模式})(?:$|[^a-z0-9])', 文本))
 
 
 def 校验工作流(节点图, 节点信息=None, 校验配方=True):
@@ -136,7 +137,7 @@ def 校验工作流(节点图, 节点信息=None, 校验配方=True):
 
 def 核验工作流详情(节点图, 节点信息=None, 校验配方=True):
     """返回 (错, 醒)：
-    - 错：连线断裂、缺少节点、模型文件不在 ComfyUI 选项中、或配方版本不符（如仅有 turbo_v3）；
+    - 错：连线断裂、缺少节点、模型文件不在 ComfyUI 选项中、或配方版本/精度不符；
     - 醒：/object_info 未提供下拉选项列表导致无法核验的模型项。"""
     错, 醒 = [], []
     for k, v in 节点图.items():
@@ -162,17 +163,23 @@ def 核验工作流详情(节点图, 节点信息=None, 校验配方=True):
                         错.append(f'节点 {k}（{ct}.{mk}）找不到模型文件：{val}')
     if 校验配方:
         if '4' in 节点图:
-            u = str(节点图['4']['inputs'].get('unet_name', '')).lower()
-            if not any(kw in u for kw in 配方关键词['unet_name']):
-                错.append(f'主模型与产品配方不符（需要 2549 int8）：{节点图["4"]["inputs"].get("unet_name")}')
+            u_raw = 节点图['4']['inputs'].get('unet_name', '')
+            u = _基名(u_raw)
+            if not (_匹配独立标记(u, r'b?25[-_]?49') and _匹配独立标记(u, r'int8')):
+                错.append(f'主模型与产品配方不符（文件名须含 2549 与 int8）：{u_raw}')
         if '5' in 节点图:
-            t = str(节点图['5']['inputs'].get('lora_name', '')).lower()
-            if not any(kw in t for kw in 配方关键词['turbo_lora']):
-                错.append(f'加速 LoRA 与产品配方不符（需要 turbo_v4）：{节点图["5"]["inputs"].get("lora_name")}')
+            t_raw = 节点图['5']['inputs'].get('lora_name', '')
+            t = _基名(t_raw)
+            t_vers = re.findall(r'(?:^|[^a-z0-9])v(\d+)(?:$|[^a-z0-9])', t)
+            if not ('turbo' in t and _匹配独立标记(t, r'(?:turbo[-_]?)?v4') and all(ver == '4' for ver in t_vers)):
+                错.append(f'加速 LoRA 与产品配方不符（文件名须为 turbo_v4）：{t_raw}')
         if '9' in 节点图:
-            m = str(节点图['9']['inputs'].get('lora_name', '')).lower()
-            if not any(kw in m for kw in 配方关键词['motion_repair']) or 'v2' in m:
-                错.append(f'动作修复 LoRA 与 B 组配方不符（需要 Motion_Repair V1）：{节点图["9"]["inputs"].get("lora_name")}')
+            m_raw = 节点图['9']['inputs'].get('lora_name', '')
+            m = _基名(m_raw)
+            m_vers = re.findall(r'(?:^|[^a-z0-9])v(\d+)(?:$|[^a-z0-9])', m)
+            has_mr = 'motion_repair' in m or 'motion-repair' in m
+            if not (has_mr and (not m_vers or all(ver == '1' for ver in m_vers))):
+                错.append(f'动作修复 LoRA 与 B 组配方不符（文件名须为 Motion_Repair 或 V1）：{m_raw}')
     return 错, 醒
 
 
@@ -184,8 +191,12 @@ def _http_json(url, data=None, timeout=60):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode('utf-8'))
     except urllib.error.HTTPError as e:
-        msg = e.read().decode('utf-8', errors='replace')[:500]
-        e.close()
+        try:
+            msg = e.read().decode('utf-8', errors='replace')[:500]
+        except (TimeoutError, socket.timeout, OSError) as read_err:
+            raise ConnectionError(f'HTTP {e.code} 读取错误正文超时或中断 {url}：{read_err}') from None
+        finally:
+            e.close()
         raise RuntimeError(f'HTTP {e.code} {url}：{msg}') from None
     except urllib.error.URLError as e:
         raise ConnectionError(f'连不上 {url}：{e.reason}') from None
@@ -217,7 +228,13 @@ def 上传参考图(base_url, 本地路径, timeout=180):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             resp = json.loads(r.read().decode('utf-8'))
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f'上传 {本地路径} 失败（HTTP {e.code}）：{e.read().decode("utf-8", errors="replace")[:300]}') from None
+        try:
+            err_msg = e.read().decode('utf-8', errors='replace')[:300]
+        except (TimeoutError, socket.timeout, OSError) as read_err:
+            err_msg = str(read_err)
+        finally:
+            e.close()
+        raise RuntimeError(f'上传 {本地路径} 失败（HTTP {e.code}）：{err_msg}') from None
     name = resp.get('name')
     if not name:
         raise RuntimeError(f'上传返回缺少 name 字段：{resp}')
