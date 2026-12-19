@@ -11,6 +11,7 @@ import mimetypes
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -119,9 +120,25 @@ def 建产品工作流(提示词, 参考图列表, 配方='studio_clean', 帧数
     return dict(sorted(j.items(), key=lambda kv: int(kv[0])))
 
 
-def 校验工作流(节点图, 节点信息=None):
-    """核对节点连线完整；提供 /object_info 时一并核对节点类型及模型/LoRA 文件是否存在。"""
-    错 = []
+配方关键词 = {
+    'unet_name': ('25-49', '2549'),
+    'turbo_lora': ('turbo_v4', 'v4'),
+    'motion_repair': ('motion_repair',),
+}
+
+
+def 校验工作流(节点图, 节点信息=None, 校验配方=True):
+    """核对节点连线完整；提供 /object_info 时一并核对节点类型、模型存在性与配方版本。
+    返回 错（列表）。如需区分“无法核验”提醒，调用 核验工作流详情()。"""
+    错, _ = 核验工作流详情(节点图, 节点信息=节点信息, 校验配方=校验配方)
+    return 错
+
+
+def 核验工作流详情(节点图, 节点信息=None, 校验配方=True):
+    """返回 (错, 醒)：
+    - 错：连线断裂、缺少节点、模型文件不在 ComfyUI 选项中、或配方版本不符（如仅有 turbo_v3）；
+    - 醒：/object_info 未提供下拉选项列表导致无法核验的模型项。"""
+    错, 醒 = [], []
     for k, v in 节点图.items():
         for inp, val in v.get('inputs', {}).items():
             if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str) and val[0] not in 节点图:
@@ -139,9 +156,24 @@ def 校验工作流(节点图, 节点信息=None):
                 if mk in v.get('inputs', {}):
                     可选 = 选项(节点信息, ct, mk)
                     val = v['inputs'][mk]
-                    if 可选 is not None and val not in 可选:
+                    if 可选 is None:
+                        醒.append(f'节点 {k}（{ct}.{mk}）未提供候选列表，无法核验模型文件：{val}')
+                    elif val not in 可选:
                         错.append(f'节点 {k}（{ct}.{mk}）找不到模型文件：{val}')
-    return 错
+    if 校验配方:
+        if '4' in 节点图:
+            u = str(节点图['4']['inputs'].get('unet_name', '')).lower()
+            if not any(kw in u for kw in 配方关键词['unet_name']):
+                错.append(f'主模型与产品配方不符（需要 2549 int8）：{节点图["4"]["inputs"].get("unet_name")}')
+        if '5' in 节点图:
+            t = str(节点图['5']['inputs'].get('lora_name', '')).lower()
+            if not any(kw in t for kw in 配方关键词['turbo_lora']):
+                错.append(f'加速 LoRA 与产品配方不符（需要 turbo_v4）：{节点图["5"]["inputs"].get("lora_name")}')
+        if '9' in 节点图:
+            m = str(节点图['9']['inputs'].get('lora_name', '')).lower()
+            if not any(kw in m for kw in 配方关键词['motion_repair']) or 'v2' in m:
+                错.append(f'动作修复 LoRA 与 B 组配方不符（需要 Motion_Repair V1）：{节点图["9"]["inputs"].get("lora_name")}')
+    return 错, 醒
 
 
 def _http_json(url, data=None, timeout=60):
@@ -157,6 +189,8 @@ def _http_json(url, data=None, timeout=60):
         raise RuntimeError(f'HTTP {e.code} {url}：{msg}') from None
     except urllib.error.URLError as e:
         raise ConnectionError(f'连不上 {url}：{e.reason}') from None
+    except (TimeoutError, socket.timeout, OSError) as e:
+        raise ConnectionError(f'请求或读取超时 {url}：{e}') from None
 
 
 def 上传参考图(base_url, 本地路径, timeout=180):
@@ -203,22 +237,44 @@ def 提交工作流(base_url, 节点图):
     return pid
 
 
-def 轮询完成(base_url, pid, 轮询秒=15, 最多等分钟=60, 睡=time.sleep, 最多连续异常=5):
-    起 = time.monotonic()
+def 轮询完成(base_url, pid, 轮询秒=15, 最多等分钟=60, 睡=time.sleep, 最多连续异常=5, 请求超时秒=30, 时钟=time.monotonic):
+    起 = 时钟()
+    总时限秒 = 最多等分钟 * 60 if 最多等分钟 else 0
     不见 = 0
     连续异常 = 0
+
+    def 剩余秒():
+        if not 总时限秒:
+            return None
+        return 总时限秒 - (时钟() - 起)
+
+    def 查总超时():
+        rem = 剩余秒()
+        if rem is not None and rem <= 0:
+            raise TimeoutError(f'等待超过 {最多等分钟:g} 分钟仍未完成（prompt_id={pid}）')
+        return rem
+
+    def 本次超时():
+        rem = 查总超时()
+        if rem is None:
+            return 请求超时秒
+        return max(0.05, min(请求超时秒, rem))
+
+    def 退避等待(阶段, 错因):
+        nonlocal 连续异常
+        连续异常 += 1
+        if 连续异常 >= 最多连续异常:
+            raise ConnectionError(f'连续 {连续异常} 次{阶段}失败（prompt_id={pid}）：{错因}') from None
+        print(f'[{时钟() - 起:.0f}s] {阶段}暂连不上（{连续异常}/{最多连续异常}）：{错因}', flush=True)
+        rem = 查总超时()
+        睡(min(轮询秒, rem) if rem is not None else 轮询秒)
+
     while True:
+        查总超时()
         try:
-            hist = _http_json(f'{base_url}/history/{pid}', timeout=30)
-            连续异常 = 0
+            hist = _http_json(f'{base_url}/history/{pid}', timeout=本次超时())
         except (ConnectionError, RuntimeError) as e:
-            连续异常 += 1
-            if 连续异常 >= 最多连续异常:
-                raise ConnectionError(f'连续 {连续异常} 次轮询失败（prompt_id={pid}）：{e}') from None
-            print(f'[{time.monotonic() - 起:.0f}s] 轮询暂连不上（{连续异常}/{最多连续异常}）：{e}', flush=True)
-            if 最多等分钟 and (time.monotonic() - 起) > 最多等分钟 * 60:
-                raise TimeoutError(f'等待超过 {最多等分钟:g} 分钟仍未完成（prompt_id={pid}）')
-            睡(轮询秒)
+            退避等待('轮询', e)
             continue
 
         item = hist.get(pid) if isinstance(hist, dict) else None
@@ -245,15 +301,13 @@ def 轮询完成(base_url, pid, 轮询秒=15, 最多等分钟=60, 睡=time.sleep
             raise RuntimeError(f'任务已完成但 outputs 里没有 mp4：{json.dumps(item.get("outputs") or {}, ensure_ascii=False)[:300]}')
 
         try:
-            q = _http_json(f'{base_url}/queue', timeout=30)
+            q = _http_json(f'{base_url}/queue', timeout=本次超时())
         except (ConnectionError, RuntimeError) as e:
-            连续异常 += 1
-            if 连续异常 >= 最多连续异常:
-                raise ConnectionError(f'连续 {连续异常} 次查队列失败（prompt_id={pid}）：{e}') from None
-            print(f'[{time.monotonic() - 起:.0f}s] 查队列暂连不上（{连续异常}/{最多连续异常}）：{e}', flush=True)
-            睡(轮询秒)
+            退避等待('查队列', e)
             continue
 
+        # 整轮所需请求（history + queue）都成功后才清零连续异常计数
+        连续异常 = 0
         in_q = any(
             isinstance(x, (list, tuple)) and len(x) > 1 and x[1] == pid
             for x in list(q.get('queue_running') or []) + list(q.get('queue_pending') or [])
@@ -265,9 +319,8 @@ def 轮询完成(base_url, pid, 轮询秒=15, 最多等分钟=60, 睡=time.sleep
             if 不见 >= 2:
                 raise RuntimeError(f'任务 {pid} 不在队列也无历史记录，ComfyUI 可能重启或队列被清空')
 
-        if 最多等分钟 and (time.monotonic() - 起) > 最多等分钟 * 60:
-            raise TimeoutError(f'等待超过 {最多等分钟:g} 分钟仍未完成（prompt_id={pid}）')
-        睡(轮询秒)
+        rem = 查总超时()
+        睡(min(轮询秒, rem) if rem is not None else 轮询秒)
 
 
 def 下载并核验(base_url, 输出项, 本地路径, timeout=300):
@@ -322,6 +375,7 @@ def main(argv=None):
     ap.add_argument('--包prompt', action='store_true', help='与 --只导出 同用时，外层包一层 {"prompt": ...} 方便直接 POST /prompt')
     ap.add_argument('--轮询', type=float, default=15, help='轮询间隔秒数')
     ap.add_argument('--最多等', type=float, default=60, help='最长等待分钟数（0 表示不超时）')
+    ap.add_argument('--允许非标模型', action='store_true', help='允许使用非标准配方版本文件名（例如自定义重命名的底模或 LoRA）')
     o = ap.parse_args(argv)
 
     if not re.fullmatch(r'[\w.\-]+', o.名字):
@@ -346,10 +400,9 @@ def main(argv=None):
     base_url = o.url.rstrip('/')
     节点信息 = None
     模型名 = None
+    占位图名 = [os.path.basename(p) for p in o.参考图]
 
-    if o.只导出:
-        图名列表 = [os.path.basename(p) for p in o.参考图]
-    else:
+    if not o.只导出:
         for p in o.参考图:
             if not os.path.exists(p):
                 sys.exit(f'找不到参考图：{p}')
@@ -358,13 +411,12 @@ def main(argv=None):
         for line in 话:
             if not any(k in line for k in ('打斗交互', '武打基础')):
                 print(line)
-        图名列表 = [上传参考图(base_url, p) for p in o.参考图]
-        print('已上传参考图：', ', '.join(图名列表))
 
+    # 先用本地图名构图并核验节点、模型与配方版本，全部通过后再上传参考图，避免失败前白传图片
     try:
         节点图 = 建产品工作流(
             prompt_text,
-            图名列表,
+            占位图名,
             配方=o.配方,
             帧数=o.帧数,
             种子=o.种子,
@@ -376,9 +428,19 @@ def main(argv=None):
     except ValueError as e:
         sys.exit(f'参数错误：{e}')
 
-    wf_err = 校验工作流(节点图, 节点信息=节点信息)
+    wf_err, wf_warn = 核验工作流详情(节点图, 节点信息=节点信息, 校验配方=not o.允许非标模型)
+    for w in wf_warn:
+        print('提醒：', w)
     if wf_err:
-        sys.exit('工作流校验失败：\n  ' + '\n  '.join(wf_err))
+        sys.exit('工作流校验失败（未上传参考图、未提交）：\n  ' + '\n  '.join(wf_err))
+
+    if not o.只导出:
+        图名列表 = [上传参考图(base_url, p) for p in o.参考图]
+        print('已上传参考图：', ', '.join(图名列表))
+        for i, 图名 in enumerate(图名列表):
+            节点图[str(20 + i)]['inputs']['image'] = 图名
+    else:
+        图名列表 = 占位图名
 
     wf_path = os.path.join(o.输出, f'{o.名字}_workflow.json')
     out_obj = {'prompt': 节点图} if (o.只导出 and o.包prompt) else 节点图

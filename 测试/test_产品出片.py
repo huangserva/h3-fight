@@ -60,8 +60,19 @@ class 工作流结构(unittest.TestCase):
             for n in {v['class_type'] for v in g.values()}
         }
         oi['UNETLoader'] = {'input': {'required': {'unet_name': [['other_model.safetensors']]}}}
-        errs = P.校验工作流(g, 节点信息=oi)
+        errs, warns = P.核验工作流详情(g, 节点信息=oi)
         self.assertTrue(any('找不到模型文件' in e and 'unet_name' in e for e in errs), errs)
+        self.assertTrue(any('未提供候选列表' in w for w in warns), warns)
+
+    def test_配方版本不符被拦下(self):
+        名 = P.挑文件(None)[0]
+        名['加速'] = 'minimax_h3_turbo_v3.safetensors'
+        g = P.建产品工作流('p', ['a.jpg'], 配方='studio_clean', 模型名=名)
+        errs, _ = P.核验工作流详情(g, 节点信息=None, 校验配方=True)
+        self.assertTrue(any('turbo_v4' in e for e in errs), errs)
+        # 显式关闭配方校验时放行
+        errs_off, _ = P.核验工作流详情(g, 节点信息=None, 校验配方=False)
+        self.assertEqual(errs_off, [])
 
 
 class 模拟ComfyUI联调(unittest.TestCase):
@@ -70,10 +81,13 @@ class 模拟ComfyUI联调(unittest.TestCase):
             'uploaded': [],
             'submitted': [],
             'mode': 'success',
+            'oi_mode': 'full',
             'polls': 0,
+            'queue_polls': 0,
             'mp4_bytes': b'\x00\x00\x00\x18ftypmp42FAKE_MP4_DATA',
         }
         state = self.state
+        默认名 = P.挑文件(None)[0]
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -90,7 +104,6 @@ class 模拟ComfyUI联调(unittest.TestCase):
             def do_GET(self):
                 u = urllib.parse.urlparse(self.path)
                 if u.path == '/object_info':
-                    # 返回最小所需节点名
                     nodes = {
                         n: {'input': {'required': {}}}
                         for n in (
@@ -101,9 +114,34 @@ class 模拟ComfyUI联调(unittest.TestCase):
                             'MiniMaxH3AVDecodeT8', 'CreateVideo', 'SaveVideo',
                         )
                     }
+                    if state['oi_mode'] == 'full':
+                        nodes['UNETLoader']['input']['required']['unet_name'] = [[默认名['主模型']]]
+                        nodes['CLIPLoader']['input']['required']['clip_name'] = [[默认名['文本编码']]]
+                        nodes['VAELoader']['input']['required']['vae_name'] = [[默认名['视频VAE'], 默认名['音频VAE']]]
+                        nodes['LoraLoaderBypassModelOnly']['input']['required']['lora_name'] = [[默认名['加速']]]
+                        nodes['LoraLoaderModelOnly']['input']['required']['lora_name'] = [[默认名['动作修复']]]
+                        nodes['SelfLiftAvatarH3Sampler']['input']['required']['upscaler_model'] = [[默认名['放大器']]]
+                    elif state['oi_mode'] == 'empty_unet':
+                        nodes['UNETLoader']['input']['required']['unet_name'] = [[]]
+                    elif state['oi_mode'] == 'turbo_v3_only':
+                        nodes['UNETLoader']['input']['required']['unet_name'] = [[默认名['主模型']]]
+                        nodes['CLIPLoader']['input']['required']['clip_name'] = [[默认名['文本编码']]]
+                        nodes['VAELoader']['input']['required']['vae_name'] = [[默认名['视频VAE'], 默认名['音频VAE']]]
+                        nodes['LoraLoaderBypassModelOnly']['input']['required']['lora_name'] = [['minimax_h3_turbo_v3.safetensors']]
+                        nodes['LoraLoaderModelOnly']['input']['required']['lora_name'] = [[默认名['动作修复']]]
+                        nodes['SelfLiftAvatarH3Sampler']['input']['required']['upscaler_model'] = [[默认名['放大器']]]
                     self._send_json(nodes)
                 elif u.path == '/queue':
-                    if state['mode'] in ('missing', 'timeout'):
+                    state['queue_polls'] += 1
+                    if state['mode'] == 'queue_always_530':
+                        self.send_response(530)
+                        self.end_headers()
+                        self.wfile.write(b'queue 530')
+                    elif state['mode'] == 'queue_flaky_then_ok' and state['queue_polls'] == 1:
+                        self.send_response(530)
+                        self.end_headers()
+                        self.wfile.write(b'queue hiccup')
+                    elif state['mode'] in ('missing', 'timeout'):
                         running = [] if state['mode'] == 'missing' else [['0', 'pid_test_1', {}, {}]]
                         self._send_json({'queue_running': running, 'queue_pending': []})
                     else:
@@ -111,11 +149,28 @@ class 模拟ComfyUI联调(unittest.TestCase):
                 elif u.path.startswith('/history/'):
                     pid = u.path.rsplit('/', 1)[-1]
                     state['polls'] += 1
-                    if state['mode'] == 'flaky_then_ok' and state['polls'] == 1:
+                    if state['mode'] == 'slow_body_then_ok' and state['polls'] == 1:
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/json')
+                        self.send_header('Content-Length', '2')
+                        self.end_headers()
+                        time.sleep(0.25)
+                        try:
+                            self.wfile.write(b'{}')
+                        except OSError:
+                            pass
+                    elif state['mode'] == 'flaky_then_ok' and state['polls'] == 1:
                         self.send_response(530)
                         self.end_headers()
                         self.wfile.write(b'tunnel hiccup')
-                    elif state['mode'] in ('success', 'flaky_then_ok') and state['polls'] >= 2:
+                    elif state['mode'] in ('success', 'flaky_then_ok', 'slow_body_then_ok') and state['polls'] >= 2:
+                        self._send_json({
+                            pid: {
+                                'status': {'status_str': 'success', 'completed': True},
+                                'outputs': {'19': {'videos': [{'filename': 'shot01_00001_.mp4', 'subfolder': 'product_ad', 'type': 'output'}]}},
+                            }
+                        })
+                    elif state['mode'] == 'queue_flaky_then_ok' and state['polls'] >= 3:
                         self._send_json({
                             pid: {
                                 'status': {'status_str': 'success', 'completed': True},
@@ -243,6 +298,66 @@ class 模拟ComfyUI联调(unittest.TestCase):
         self.state['polls'] = 0
         out = P.轮询完成(self.url, 'pid_test_1', 轮询秒=0, 最多等分钟=1, 睡=lambda _: None)
         self.assertEqual(out['filename'], 'shot01_00001_.mp4')
+
+    def test_历史空且队列持续530触发上限不无限等(self):
+        self.state['mode'] = 'queue_always_530'
+        self.state['polls'] = 0
+        self.state['queue_polls'] = 0
+        with self.assertRaises(ConnectionError) as cm:
+            P.轮询完成(self.url, 'pid_test_1', 轮询秒=0, 最多等分钟=5, 睡=lambda _: None, 最多连续异常=3)
+        self.assertIn('连续 3 次', str(cm.exception))
+        self.assertEqual(self.state['queue_polls'], 3)
+
+    def test_队列持续失败未达上限但先触发总时限(self):
+        self.state['mode'] = 'queue_always_530'
+        now = [0.0]
+
+        def fake_sleep(dt):
+            now[0] += dt
+
+        with self.assertRaises(TimeoutError):
+            P.轮询完成(self.url, 'pid_test_1', 轮询秒=25, 最多等分钟=1, 睡=fake_sleep, 最多连续异常=10, 时钟=lambda: now[0])
+        self.assertLessEqual(now[0], 60.0)
+
+    def test_队列短暂530后恢复成功(self):
+        self.state['mode'] = 'queue_flaky_then_ok'
+        self.state['polls'] = 0
+        self.state['queue_polls'] = 0
+        out = P.轮询完成(self.url, 'pid_test_1', 轮询秒=0, 最多等分钟=1, 睡=lambda _: None)
+        self.assertEqual(out['filename'], 'shot01_00001_.mp4')
+
+    def test_响应体读取超时重试后恢复(self):
+        self.state['mode'] = 'slow_body_then_ok'
+        self.state['polls'] = 0
+        out = P.轮询完成(self.url, 'pid_test_1', 轮询秒=0, 最多等分钟=1, 睡=lambda _: None, 请求超时秒=0.05)
+        self.assertEqual(out['filename'], 'shot01_00001_.mp4')
+
+    def test_缺模型或非标配方在上传前即中止(self):
+        with tempfile.TemporaryDirectory() as d:
+            pt = os.path.join(d, 'shot01_studio.txt')
+            img1 = os.path.join(d, 'front.jpg')
+            img2 = os.path.join(d, 'dark.jpg')
+            with open(pt, 'w', encoding='utf-8') as f:
+                f.write('subject_definitions:\n<Subject 1> drone.\ndetailed_description:\nSingle studio take.\n')
+            with open(img1, 'wb') as f:
+                f.write(b'IMG1')
+            with open(img2, 'wb') as f:
+                f.write(b'IMG2')
+            out_dir = os.path.join(d, 'out')
+
+            for oi_mode, expect_kw in (('empty_unet', '找不到模型文件'), ('turbo_v3_only', 'turbo_v4')):
+                self.state['oi_mode'] = oi_mode
+                self.state['uploaded'].clear()
+                self.state['submitted'].clear()
+                with self.assertRaises(SystemExit) as cm:
+                    P.main([
+                        pt, '--名字', 'shot01', '--输出', out_dir,
+                        '--参考图', img1, img2, '--配方', 'studio_clean',
+                        '--帧数', '73', '--url', self.url, '--轮询', '0',
+                    ])
+                self.assertIn(expect_kw, str(cm.exception))
+                self.assertEqual(self.state['uploaded'], [], f'{oi_mode} 校验失败前不应上传参考图')
+                self.assertEqual(self.state['submitted'], [], f'{oi_mode} 校验失败前不应提交任务')
 
     def test_联网命令行全链路上传提交轮询下载(self):
         with tempfile.TemporaryDirectory() as d:
