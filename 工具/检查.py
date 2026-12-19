@@ -29,7 +29,7 @@ def 查(path, 排除=None, 题材='打戏', 旧时间表=False):
     if 没时间: 错.append(f'第 {没时间} 镜头没标时间点（At 00:0x.000）')
     _, 点, 表 = 时间表(t)
     if not 没时间 and any(a >= b for a, b in zip(点, 点[1:])): 错.append(f'镜头时间点要一个比一个晚：{点}')
-    elif not 没时间 and 表 == '10 秒' and not 运动:
+    elif shots and not 没时间 and 表 == '10 秒' and not 运动:
         # 10 秒 5 镜：0 / 2 / 4.5 / 6.5（特写）/ 7.5（制胜 + 收尾）。只提醒：时间点可以挪，但这几样挪过头片子就坏。
         长 = [b - a for a, b in zip(点, 点[1:] + [片长])]
         if len(shots) > 5: 醒.append(f'{len(shots)} 个镜头排在 10 秒里：H3 一段放得下 5 镜（0 / 2 / 4.5 / 6.5 / 7.5 秒），多出来的镜头会被挤到 1 秒以内，招只画一半')
