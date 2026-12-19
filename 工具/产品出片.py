@@ -170,16 +170,17 @@ def 核验工作流详情(节点图, 节点信息=None, 校验配方=True):
         if '5' in 节点图:
             t_raw = 节点图['5']['inputs'].get('lora_name', '')
             t = _基名(t_raw)
-            t_vers = re.findall(r'(?:^|[^a-z0-9])v(\d+)(?:$|[^a-z0-9])', t)
-            if not ('turbo' in t and _匹配独立标记(t, r'(?:turbo[-_]?)?v4') and all(ver == '4' for ver in t_vers)):
+            t_vers = re.findall(r'v(\d+)(?:$|[^a-z0-9])', t)
+            if not ('turbo' in t and t_vers and all(ver == '4' for ver in t_vers)):
                 错.append(f'加速 LoRA 与产品配方不符（文件名须为 turbo_v4）：{t_raw}')
         if '9' in 节点图:
             m_raw = 节点图['9']['inputs'].get('lora_name', '')
             m = _基名(m_raw)
-            m_vers = re.findall(r'(?:^|[^a-z0-9])v(\d+)(?:$|[^a-z0-9])', m)
+            m_vers = re.findall(r'v(\d+)(?:$|[^a-z0-9])', m)
             has_mr = 'motion_repair' in m or 'motion-repair' in m
-            if not (has_mr and (not m_vers or all(ver == '1' for ver in m_vers))):
-                错.append(f'动作修复 LoRA 与 B 组配方不符（文件名须为 Motion_Repair 或 V1）：{m_raw}')
+            is_std_alias = m == 'motion_repair.safetensors'
+            if not (is_std_alias or (has_mr and m_vers and all(ver == '1' for ver in m_vers))):
+                错.append(f'动作修复 LoRA 与 B 组配方不符（文件名须为 Motion_Repair.safetensors 或明确 V1）：{m_raw}')
     return 错, 醒
 
 

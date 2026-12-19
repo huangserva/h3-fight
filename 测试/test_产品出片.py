@@ -65,12 +65,15 @@ class 工作流结构(unittest.TestCase):
         self.assertTrue(any('未提供候选列表' in w for w in warns), warns)
 
     def test_配方版本不符被拦下(self):
-        # 目录名干扰、非 int8 精度、V3 动作修复均应按文件名严格判别
+        # 目录名干扰、非 int8 精度、带或不带下划线的非 V1 动作修复均应按文件名严格判别
         cases_reject = [
             ('加速', 'studio_clean', 'minimax_h3_turbo_v3.safetensors', 'turbo_v4'),
             ('加速', 'studio_clean', 'v4/minimax_h3_turbo_v3.safetensors', 'turbo_v4'),
+            ('加速', 'studio_clean', 'minimax_h3_turboV3.safetensors', 'turbo_v4'),
             ('主模型', 'studio_clean', 'minimax_h3_hybrid_fl2va_ref2va_b25-49-fp16.safetensors', 'int8'),
             ('动作修复', 'group_b', 'bunny_Motion_Repair_V3.safetensors', 'Motion_Repair'),
+            ('动作修复', 'group_b', 'bunny_Motion_RepairV3.safetensors', 'Motion_Repair'),
+            ('动作修复', 'group_b', 'bunny_Motion_Repairv2.safetensors', 'Motion_Repair'),
         ]
         for key, recipe, val, expect in cases_reject:
             with self.subTest(case=val):
@@ -83,8 +86,8 @@ class 工作流结构(unittest.TestCase):
                 errs_off, _ = P.核验工作流详情(g, 节点信息=None, 校验配方=False)
                 self.assertEqual(errs_off, [])
 
-        # 标准别名与带干扰目录的 V1 均应放行
-        for mr_val in ('Motion_Repair.safetensors', 'v2/bunny_Motion_Repair_V1.safetensors'):
+        # 标准别名与带或不带干扰目录的 V1 均应放行
+        for mr_val in ('Motion_Repair.safetensors', 'v2/bunny_Motion_Repair_V1.safetensors', 'bunny_Motion_RepairV1.safetensors'):
             with self.subTest(allow=mr_val):
                 名 = P.挑文件(None)[0]
                 名['动作修复'] = mr_val
