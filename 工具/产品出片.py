@@ -20,7 +20,7 @@ import urllib.request
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from 建模板 import 文件位, 挑文件
+from 建模板 import 文件位, 挑文件, 选项
 from 检查 import 查
 
 配方说明 = {
@@ -120,7 +120,7 @@ def 建产品工作流(提示词, 参考图列表, 配方='studio_clean', 帧数
 
 
 def 校验工作流(节点图, 节点信息=None):
-    """核对节点连线完整；提供 /object_info 时一并核对节点类型是否存在。"""
+    """核对节点连线完整；提供 /object_info 时一并核对节点类型及模型/LoRA 文件是否存在。"""
     错 = []
     for k, v in 节点图.items():
         for inp, val in v.get('inputs', {}).items():
@@ -130,6 +130,17 @@ def 校验工作流(节点图, 节点信息=None):
         缺节点 = sorted({v['class_type'] for v in 节点图.values() if v['class_type'] not in 节点信息})
         if 缺节点:
             错.append('ComfyUI 缺少节点：' + ', '.join(缺节点))
+        模型键 = ('unet_name', 'clip_name', 'vae_name', 'lora_name', 'upscaler_model')
+        for k, v in 节点图.items():
+            ct = v['class_type']
+            if ct not in 节点信息:
+                continue
+            for mk in 模型键:
+                if mk in v.get('inputs', {}):
+                    可选 = 选项(节点信息, ct, mk)
+                    val = v['inputs'][mk]
+                    if 可选 is not None and val not in 可选:
+                        错.append(f'节点 {k}（{ct}.{mk}）找不到模型文件：{val}')
     return 错
 
 
@@ -142,6 +153,7 @@ def _http_json(url, data=None, timeout=60):
             return json.loads(r.read().decode('utf-8'))
     except urllib.error.HTTPError as e:
         msg = e.read().decode('utf-8', errors='replace')[:500]
+        e.close()
         raise RuntimeError(f'HTTP {e.code} {url}：{msg}') from None
     except urllib.error.URLError as e:
         raise ConnectionError(f'连不上 {url}：{e.reason}') from None
@@ -191,11 +203,24 @@ def 提交工作流(base_url, 节点图):
     return pid
 
 
-def 轮询完成(base_url, pid, 轮询秒=15, 最多等分钟=60, 睡=time.sleep):
+def 轮询完成(base_url, pid, 轮询秒=15, 最多等分钟=60, 睡=time.sleep, 最多连续异常=5):
     起 = time.monotonic()
     不见 = 0
+    连续异常 = 0
     while True:
-        hist = _http_json(f'{base_url}/history/{pid}', timeout=30)
+        try:
+            hist = _http_json(f'{base_url}/history/{pid}', timeout=30)
+            连续异常 = 0
+        except (ConnectionError, RuntimeError) as e:
+            连续异常 += 1
+            if 连续异常 >= 最多连续异常:
+                raise ConnectionError(f'连续 {连续异常} 次轮询失败（prompt_id={pid}）：{e}') from None
+            print(f'[{time.monotonic() - 起:.0f}s] 轮询暂连不上（{连续异常}/{最多连续异常}）：{e}', flush=True)
+            if 最多等分钟 and (time.monotonic() - 起) > 最多等分钟 * 60:
+                raise TimeoutError(f'等待超过 {最多等分钟:g} 分钟仍未完成（prompt_id={pid}）')
+            睡(轮询秒)
+            continue
+
         item = hist.get(pid) if isinstance(hist, dict) else None
         if item:
             st = item.get('status') or {}
@@ -219,7 +244,16 @@ def 轮询完成(base_url, pid, 轮询秒=15, 最多等分钟=60, 睡=time.sleep
                 return files[-1]
             raise RuntimeError(f'任务已完成但 outputs 里没有 mp4：{json.dumps(item.get("outputs") or {}, ensure_ascii=False)[:300]}')
 
-        q = _http_json(f'{base_url}/queue', timeout=30)
+        try:
+            q = _http_json(f'{base_url}/queue', timeout=30)
+        except (ConnectionError, RuntimeError) as e:
+            连续异常 += 1
+            if 连续异常 >= 最多连续异常:
+                raise ConnectionError(f'连续 {连续异常} 次查队列失败（prompt_id={pid}）：{e}') from None
+            print(f'[{time.monotonic() - 起:.0f}s] 查队列暂连不上（{连续异常}/{最多连续异常}）：{e}', flush=True)
+            睡(轮询秒)
+            continue
+
         in_q = any(
             isinstance(x, (list, tuple)) and len(x) > 1 and x[1] == pid
             for x in list(q.get('queue_running') or []) + list(q.get('queue_pending') or [])
@@ -252,16 +286,21 @@ def 下载并核验(base_url, 输出项, 本地路径, timeout=300):
     info = {'bytes': size}
     if shutil.which('ffprobe'):
         p = subprocess.run(
-            ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,nb_frames,r_frame_rate', '-of', 'json', 本地路径],
+            ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,nb_frames,r_frame_rate:format=duration', '-of', 'json', 本地路径],
             capture_output=True,
             text=True,
         )
         if p.returncode != 0:
             raise RuntimeError(f'ffprobe 校验下载文件失败：{p.stderr.strip()[:300]}')
-        streams = json.loads(p.stdout).get('streams') or []
+        parsed = json.loads(p.stdout)
+        streams = parsed.get('streams') or []
         if not streams:
             raise RuntimeError('下载的文件不包含视频流')
+        dur = float((parsed.get('format') or {}).get('duration') or 0)
+        if dur <= 0:
+            raise RuntimeError(f'下载的视频时长异常：{dur}')
         info.update(streams[0])
+        info['duration'] = dur
     return info
 
 

@@ -53,6 +53,16 @@ class 工作流结构(unittest.TestCase):
         with self.assertRaises(ValueError):
             P.建产品工作流('p', [])
 
+    def test_缺失模型文件在提交前被拦下(self):
+        g = P.建产品工作流('p', ['a.jpg'], 配方='studio_clean')
+        oi = {
+            n: {'input': {'required': {}}}
+            for n in {v['class_type'] for v in g.values()}
+        }
+        oi['UNETLoader'] = {'input': {'required': {'unet_name': [['other_model.safetensors']]}}}
+        errs = P.校验工作流(g, 节点信息=oi)
+        self.assertTrue(any('找不到模型文件' in e and 'unet_name' in e for e in errs), errs)
+
 
 class 模拟ComfyUI联调(unittest.TestCase):
     def setUp(self):
@@ -101,7 +111,11 @@ class 模拟ComfyUI联调(unittest.TestCase):
                 elif u.path.startswith('/history/'):
                     pid = u.path.rsplit('/', 1)[-1]
                     state['polls'] += 1
-                    if state['mode'] == 'success' and state['polls'] >= 2:
+                    if state['mode'] == 'flaky_then_ok' and state['polls'] == 1:
+                        self.send_response(530)
+                        self.end_headers()
+                        self.wfile.write(b'tunnel hiccup')
+                    elif state['mode'] in ('success', 'flaky_then_ok') and state['polls'] >= 2:
                         self._send_json({
                             pid: {
                                 'status': {'status_str': 'success', 'completed': True},
@@ -223,6 +237,42 @@ class 模拟ComfyUI联调(unittest.TestCase):
         self.state['mode'] = 'timeout'
         with self.assertRaises(TimeoutError):
             P.轮询完成(self.url, 'pid_test_1', 轮询秒=0.01, 最多等分钟=0.0001, 睡=lambda _: time.sleep(0.01))
+
+    def test_轮询偶发530自动恢复(self):
+        self.state['mode'] = 'flaky_then_ok'
+        self.state['polls'] = 0
+        out = P.轮询完成(self.url, 'pid_test_1', 轮询秒=0, 最多等分钟=1, 睡=lambda _: None)
+        self.assertEqual(out['filename'], 'shot01_00001_.mp4')
+
+    def test_联网命令行全链路上传提交轮询下载(self):
+        with tempfile.TemporaryDirectory() as d:
+            pt = os.path.join(d, 'shot01_studio.txt')
+            img1 = os.path.join(d, 'front.jpg')
+            img2 = os.path.join(d, 'dark.jpg')
+            with open(pt, 'w', encoding='utf-8') as f:
+                f.write('subject_definitions:\n<Subject 1> drone.\ndetailed_description:\nSingle studio take.\n')
+            with open(img1, 'wb') as f:
+                f.write(b'IMG1')
+            with open(img2, 'wb') as f:
+                f.write(b'IMG2')
+            out_dir = os.path.join(d, 'out')
+            orig_which = P.shutil.which
+            P.shutil.which = lambda _: None
+            try:
+                P.main([
+                    pt, '--名字', 'shot01', '--输出', out_dir,
+                    '--参考图', img1, img2, '--配方', 'studio_clean',
+                    '--帧数', '73', '--url', self.url, '--轮询', '0',
+                ])
+            finally:
+                P.shutil.which = orig_which
+            self.assertEqual(self.state['uploaded'], ['uploaded_1.jpg', 'uploaded_2.jpg'])
+            self.assertEqual(len(self.state['submitted']), 1)
+            sent = self.state['submitted'][0]
+            self.assertEqual(sent['prompt']['20']['inputs']['image'], 'uploaded_1.jpg')
+            self.assertEqual(sent['prompt']['21']['inputs']['image'], 'uploaded_2.jpg')
+            with open(os.path.join(out_dir, 'shot01.mp4'), 'rb') as f:
+                self.assertEqual(f.read(), self.state['mp4_bytes'])
 
     def test_命令行只导出不走打戏检查(self):
         with tempfile.TemporaryDirectory() as d:
