@@ -149,6 +149,20 @@ class 五镜时间表(unittest.TestCase):
         错, _, _ = 查(来源('k4d'), 排除='k4d')
         self.assertTrue(any('15 秒' in x for x in 错), 错)
 
+    def test_零镜头不崩溃(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, 'studio.txt')
+            open(p, 'w', encoding='utf-8').write(
+                'subject_definitions:\n<Subject 1> drone.\n'
+                'summary:\ndark studio reveal.\n'
+                'retention_analysis:\n<Subject 1>: kept.\n'
+                'detailed_description:\nSingle take on black.\n'
+                'overall_soundscape: N/A\nnon_diegetic_music: N/A\n'
+            )
+            错, _, 数 = 查(p)
+            self.assertEqual(数['镜头'], 0)
+            self.assertTrue(any('镜头数 0' in x for x in 错), 错)
+
 
 class 查重复认兵器(unittest.TestCase):
     """查重复.py：兵器戏不查近身手部细分、不把蹬地和单膝跪地算成拳脚；徒手戏照旧查。"""

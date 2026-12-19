@@ -74,7 +74,7 @@ To render, copy `config.example.json` to `config.json` and fill in your ComfyUI 
 | Setup | Status |
 |---|---|
 | RTX 4090 **48GB modded** + 123GB RAM | **Tested.** One 1664×928, 243-frame segment (about 10 s) takes about 6–8 minutes from submit to download |
-| Google Colab **G4 (RTX PRO 6000 96GB)** | **Tested.** Store models on Google Drive for 2–3 min restore; a 5 s 720p clip takes ~3.5 min. Disconnect and delete the runtime when done; see [产品广告.md](产品广告.md#4-在-google-colab-上跑-h3没有本地大显存显卡也能出片) |
+| Google Colab **G4 (RTX PRO 6000 96GB)** | **Tested** (requires a paid Colab plan or compute units; GPU availability varies). A 158-frame 720p single-pass clip took ~5m12s cold (~3.3–3.8 min warm for a 124-frame / 5 s clip, peak VRAM ~37.6 GB). Optionally cache ~45–55 GB of models on a sufficiently large Google Drive for 2–3 min restore; always disconnect and delete the runtime when done. See [产品广告.md](产品广告.md#4-从空白-google-colab-开始搭-h3-环境并出第一镜) |
 | 48GB+ workstation cards (RTX 6000 Ada, L40S, A100, H100, …) | Enough VRAM in principle. **Untested** |
 | 24GB (regular 4090, 3090) | **Unverified.** The models alone exceed 24GB (int8 main model 21GB + int8 text encoder 27GB + video VAE 5GB). It would need model offloading, the nvfp4 text encoder (15.7GB) and so on. It will be much slower, and we have not tried it |
 | Smaller GPUs / no GPU | Local rendering not recommended. Use only the prompt-writing part, or rent a cloud GPU |
@@ -160,14 +160,14 @@ python3 ../../../工具/拼片.py 拼片表.txt episode.mp4 --烧字幕 episode_
 
 These prompts, like the older 6-shot sources in the library, are timed for 15 seconds. When re-rendering them verbatim, pass `--旧时间表` (old timing) to `出片.py` / `检查.py`; the example scripts already do. Without it the checker blocks the submission. The end-to-end process (beat sheet → reference images → render and review segment by segment → splice → subtitles → upscale) is in [多段长片.md](多段长片.md).
 
-### Apple-style product ads (Colab H3, denoise recipe, Lyria 4 music)
+### Apple-style product ads (blank-Colab setup, product workflow, denoise, Lyria 4 music)
 
-For 30-second fast-paced hardware concept commercials, see [产品广告.md](产品广告.md) and the three low-bitrate fan-made demo clips in [样例/大疆无人机广告系列](样例/大疆无人机广告系列/说明.md) (unofficial fan-made concept films, marked `概念片 / Fan-made` in the top-right corner):
+For 30-second fast-paced hardware concept commercials, see [产品广告.md](产品广告.md) and the three low-bitrate fan-made demo clips in [样例/大疆无人机广告系列](样例/大疆无人机广告系列/说明.md) (unofficial fan-made concept films, marked `概念片 / Fan-made` in the top-right corner; Film 01 rendered on a local 4090, Films 02–03 initial clips rendered on Colab G4, and all three upscaled to 2K on a local 4090):
 
-- **Reference breakdown & prompting**: map the reference film's cuts, dark/white studio switches, title-card safe areas, and ending lock-up; anchor every hardware shot to 1–2 official product photos; keep studio macro shots free of fight LoRAs and write aerial/FPV shots with `运动.md`; review every cut side-by-side against the reference and re-shoot only weak shots.
-- **Running H3 on Google Colab**: tested on Colab G4 (RTX PRO 6000 96GB) with models saved to Google Drive (2–3 min restore, ~3.5 min per 5 s 720p clip). Always disconnect and delete the runtime after fetching your renders.
-- **Denoise recipe (Group B) & 1:1 shot gating**: re-render high-motion shots with `2549 int8 + turbo_v4 0.7 + SelfLift TST 0.2 + H3SigmaRefiner + bunny_Motion_Repair_V1 0.25` and static studio shots with `studio_clean` (no `Motion_Repair`); compare old vs. new 1:1 per shot and keep the old shot whenever the new one is worse.
-- **Continuous Google Lyria 4 music**: call Gemini API `lyria-4`, apply only a subtle tempo nudge (≤ 2.5%), cut one continuous 30 s window starting on a bar downbeat, and adapt video cuts to the music instead of chopping the track or leaving mid-track gaps; verify with ffmpeg `silencedetect`.
+- **Reference breakdown & product workflow**: map the reference film's cuts, dark/white studio switches, title-card safe areas, and ending lock-up; anchor every hardware shot to 1–2 official product photos; use `工具/产品出片.py` (`studio_clean` / `group_b`, without fight LoRAs) so studio single-shots skip the fight checker while aerial/FPV multi-shot clips reuse `运动.md` and `--题材 运动`; review the rough cut side-by-side against the reference and re-shoot only weak shots.
+- **Blank Colab G4 setup**: step-by-step setup from a blank Colab runtime (requires paid plan / compute units and subject to GPU availability; 158-frame 720p cold run ~5m12s, warm 5 s clip ~3.3–3.8 min, peak VRAM ~37.6 GB) with optional Google Drive caching (~45–55 GB needed for 2–3 min restore). Always disconnect and delete the runtime after fetching your renders.
+- **Denoise recipe (Group B) & 1:1 shot selection**: re-render high-motion shots with `2549 int8 + turbo_v4 0.7 + SelfLift TST 0.2 + H3SigmaRefiner + bunny_Motion_Repair_V1 0.25` and studio shots with `studio_clean` (no `Motion_Repair`); compare old vs. new 1:1 per shot and keep the old shot whenever the new one looks worse.
+- **Continuous Google Lyria 4 music**: call Gemini API `lyria-4` (requires an API key with access/quota, or substitute your own licensed music), apply only a subtle tempo nudge (≤ 2.5%), cut one continuous 30 s window starting on a bar downbeat, and adapt video cuts to the music instead of chopping the track or leaving mid-track gaps; verify both master and final video with ffmpeg `silencedetect`.
 
 ## Fixed parts and parameters
 
@@ -206,7 +206,7 @@ SKILL.md            How to write the prompts (for AI assistants; people can foll
 库对照.md            Human-readable overview of the library (generated)
 库/                  Source prompts, shot blocks, phrases, move table, pitfall table; 模板/ holds the workflows you build
 工具/                Prompts: 检查 (check) 查重复 (repetition) 建库 (build library) 生成对照页 (overview page)
-                     Rendering: 出片 (render) 连接 (ComfyUI connection) 自检 (self-check)
+                     Rendering: 出片 (render) 连接 (ComfyUI connection) 自检 (self-check) 产品出片 (product-ad workflow & submit/fetch without fight LoRAs)
                      Splicing: 拼片 (cut segments into an episode, build the subtitle sheet)
                      Subtitles: 加字幕 (add) 查字幕 (find burned-in) 去字幕 (remove)
                      Ad post-production: 放大_flashvsr (upscale) 配乐能量 (music beats) 广告合成 (ad assembly)
