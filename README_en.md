@@ -162,7 +162,7 @@ These prompts, like the older 6-shot sources in the library, are timed for 15 se
 
 ### Apple-style product ads (blank-Colab setup, product workflow, denoise, Lyria 4 music)
 
-For 30-second fast-paced hardware concept commercials, see [产品广告.md](产品广告.md) and the three low-bitrate fan-made demo clips in [样例/大疆无人机广告系列](样例/大疆无人机广告系列/说明.md) (unofficial fan-made concept films, marked `概念片 / Fan-made` in the top-right corner; Film 01 rendered on a local 4090, Films 02–03 initial clips rendered on Colab G4, and all three upscaled to 2K on a local 4090):
+For 30–60 second fast-paced hardware concept commercials, see [产品广告.md](产品广告.md) and the four 1080p fan-made demo previews (three 30-second denoised finals plus a 56-second 4K-upscaled extended cut, with 1:1 comparison sheets) in [样例/大疆无人机广告系列](样例/大疆无人机广告系列/说明.md) (unofficial fan-made concept films, marked `概念片 / Fan-made` in the top-right corner; Films 01 and 04 rendered on a local 4090, Films 02–03 initial clips rendered on Colab G4, and all denoised refinements plus 2K/4K upscales completed on a local 4090):
 
 - **Reference breakdown & product workflow**: map the reference film's cuts, dark/white studio switches, title-card safe areas, and ending lock-up; anchor every hardware shot to 1–2 official product photos; use `工具/产品出片.py` (`studio_clean` / `group_b`, without fight LoRAs) so studio single-shots skip the fight checker while aerial/FPV multi-shot clips reuse `运动.md` and `--题材 运动`; review the rough cut side-by-side against the reference and re-shoot only weak shots.
 - **Blank Colab G4 setup**: step-by-step setup from a blank Colab runtime (requires paid plan / compute units and subject to GPU availability; 158-frame 720p cold run ~5m12s, warm 5 s clip ~3.3–3.8 min, peak VRAM ~37.6 GB) with optional Google Drive caching (~45–55 GB needed for 2–3 min restore). Always disconnect and delete the runtime after fetching your renders.
@@ -213,7 +213,7 @@ SKILL.md            How to write the prompts (for AI assistants; people can foll
                      Fast cut: 量速度 (measure pace) 拆0.25秒 (contact sheets) 混剪 (cut + sound bed)
 样例/                Finished demo clips: 一人破阵 (fast-cut comparison), 滑雪广告系列 (3 original ski goggle ad clips + beat cut sheet),
                      龙珠两集 (a full episode: prompts, reference images, render scripts, splice sheets, subtitles, previews),
-                     大疆无人机广告系列 (3 unofficial fan-made drone concept ad previews)
+                     大疆无人机广告系列 (4 unofficial fan-made 1080p drone concept ad previews & 1:1 comparison sheets)
 测试/                Regression tests (no GPU and no ComfyUI needed)
 docs/                Building the workflow, reference images, upscaling (optional), demo GIFs
 config.example.json  Render connection settings (example)
